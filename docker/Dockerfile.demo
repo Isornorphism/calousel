@@ -1,0 +1,88 @@
+# OSRR replication image for Calousel (IROS 2026).
+# Identical to the upstream ./Dockerfile except: parallel build jobs capped at 3
+# (Ceres -j3, colcon --parallel-workers 1 + MAKEFLAGS=-j3) and a headless demo
+# script (docker/run_demo.sh) as default command.
+#
+# Needs the DiscoCal submodule:  git submodule update --init --recursive
+# Build:
+#   docker build --progress=plain -f docker/Dockerfile.demo -t osrr/isornorphism__calousel:demo .
+# Fast demo (bundled keyframes + bundled DiscoCal images, no download):
+#   docker run --rm --cpus=3 -e ROS_DOMAIN_ID=359 --name osrr_calousel osrr/isornorphism__calousel:demo
+# Full pipeline (also keyframe extraction from the two public testbed rosbags):
+#   docker run --rm --cpus=3 -e ROS_DOMAIN_ID=359 --name osrr_calousel \
+#     -v <data>/rosbag:/workspace/examples/data/rosbag:ro osrr/isornorphism__calousel:demo
+#   (<data>/rosbag/testbed_A.bag/ and testbed_B.bag/, from the Google Drive folder in README)
+# Results are written inside the container (tracked examples/output files are not touched).
+FROM ros:humble-ros-base-jammy
+
+SHELL ["/bin/bash", "-c"]
+
+ENV DEBIAN_FRONTEND=noninteractive
+ENV ROS_DISTRO=humble
+ENV MPLBACKEND=Agg
+
+# Python runtime notes:
+# - examples/scripts/evaluate_testbed_results.py uses NumPy and PyYAML.
+# - DiscoCal's mono evaluation/uncertainty path imports SciPy, Matplotlib,
+#   and OpenCV, so the release image keeps those packages installed.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    ca-certificates \
+    cmake \
+    git \
+    libatlas-base-dev \
+    libeigen3-dev \
+    libgflags-dev \
+    libgoogle-glog-dev \
+    libopencv-dev \
+    libsuitesparse-dev \
+    libyaml-cpp-dev \
+    pybind11-dev \
+    python3-colcon-common-extensions \
+    python3-matplotlib \
+    python3-numpy \
+    python3-opencv \
+    python3-pip \
+    python3-scipy \
+    python3-yaml \
+    ros-${ROS_DISTRO}-cv-bridge \
+    ros-${ROS_DISTRO}-rclcpp \
+    ros-${ROS_DISTRO}-rosbag2-cpp \
+    ros-${ROS_DISTRO}-rosbag2-storage-default-plugins \
+    ros-${ROS_DISTRO}-sensor-msgs \
+    ros-${ROS_DISTRO}-sophus \
+    wget \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /tmp
+RUN wget -q http://ceres-solver.org/ceres-solver-2.2.0.tar.gz && \
+    tar xf ceres-solver-2.2.0.tar.gz && \
+    cmake -S ceres-solver-2.2.0 -B ceres-build \
+      -DCMAKE_BUILD_TYPE=Release \
+      -DBUILD_EXAMPLES=OFF \
+      -DBUILD_TESTING=OFF \
+      -DMINIGLOG=OFF && \
+    cmake --build ceres-build -j3 && \
+    cmake --install ceres-build && \
+    rm -rf /tmp/ceres-solver-2.2.0 /tmp/ceres-solver-2.2.0.tar.gz /tmp/ceres-build
+
+WORKDIR /workspace
+COPY . /workspace
+
+RUN test -f src/discocal/CMakeLists.txt || \
+    (echo "src/discocal is missing. Run: git submodule update --init --recursive" && false)
+
+RUN source /opt/ros/${ROS_DISTRO}/setup.bash && \
+    MAKEFLAGS=-j3 colcon build --parallel-workers 1 \
+      --merge-install \
+      --packages-select discocal calousel camera_image_saver \
+      --cmake-args -DCMAKE_BUILD_TYPE=Release
+
+COPY docker/entrypoint.sh /entrypoint.sh
+RUN chmod +x /entrypoint.sh
+
+COPY docker/run_demo.sh /run_demo.sh
+RUN chmod +x /run_demo.sh
+
+ENTRYPOINT ["/entrypoint.sh"]
+CMD ["/run_demo.sh"]
